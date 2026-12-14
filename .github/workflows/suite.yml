@@ -11,6 +11,8 @@ env:
   CORE_SHA: 36574952214f5d7cf838b809a6dd87f25719287d
   WHEEL_RUN: '48648219274'
   PYTHONUTF8: '1'
+  # polars' CPU check does not know x64 emulation on Windows on Arm ('unknown feature flag: sse3').
+  POLARS_SKIP_CPU_CHECK: '1'
 jobs:
   suite:
     name: Suite on ${{ matrix.os }} (Python ${{ matrix.python }}, ${{ matrix.pandas }})
@@ -30,6 +32,7 @@ jobs:
           ref: ${{ env.CORE_SHA }}
           sparse-checkout: |
             tests
+            benchmark
             chdb/build/windows_smoke.py
       - uses: actions/setup-python@v5
         with:
@@ -45,6 +48,8 @@ jobs:
       - name: System
         shell: pwsh
         run: |
+          # The suite assumes UTC, as on the windows-2025 CI runners; windows-11-arm runs in Pacific time.
+          tzutil /g; tzutil /s "UTC"; tzutil /g
           Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSArchitecture
           Get-CimInstance Win32_Processor | Format-List Name, Architecture
           python -c "import platform, sys; print(sys.version); print(platform.machine(), platform.platform())"

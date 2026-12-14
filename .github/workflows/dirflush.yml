@@ -1,0 +1,25 @@
+name: Directory flush probe
+on:
+  push:
+    branches: [winclient-matrix-test]
+    paths: ['.github/workflows/dirflush.yml', 'tests/windows_risk/dirflush_probe.py']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.kind }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [local, smb, exfat, fat32, refs, subst]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe
+        shell: pwsh
+        run: |
+          if ('${{ matrix.kind }}' -eq 'local') { $root = 'C:\' } else { & tests/windows_risk/make_volume.ps1 -Kind '${{ matrix.kind }}' -Letter X; $root = 'X:\' }
+          python tests/windows_risk/dirflush_probe.py $root

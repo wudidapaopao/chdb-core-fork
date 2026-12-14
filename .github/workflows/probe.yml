@@ -2,6 +2,7 @@ name: Probe cross-repo artifact download
 on:
   push:
     branches: [winclient-matrix-test]
+    paths: ['.github/workflows/probe.yml']
 permissions:
   contents: read
   actions: read

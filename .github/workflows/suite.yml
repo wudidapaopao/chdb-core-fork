@@ -1,0 +1,59 @@
+name: chdb-core test suite on other Windows images
+on:
+  push:
+    branches: [winclient-matrix-test]
+    paths: ['.github/workflows/suite.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  CORE_SHA: 36574952214f5d7cf838b809a6dd87f25719287d
+  WHEEL_RUN: '48648219274'
+  PYTHONUTF8: '1'
+jobs:
+  suite:
+    name: Suite on ${{ matrix.os }} (Python ${{ matrix.python }}, ${{ matrix.pandas }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, python: '3.12', pandas: 'pandas<3.0' }
+          - { os: windows-11-arm, python: '3.12', pandas: 'pandas<3.0' }
+          - { os: windows-11-arm, python: '3.14', pandas: 'pandas>=3.0' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: chdb-io/chdb-core
+          ref: ${{ env.CORE_SHA }}
+          sparse-checkout: |
+            tests
+            chdb/build/windows_smoke.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: chdb-windows-x86_64-wheel
+          repository: chdb-io/chdb-core
+          run-id: ${{ env.WHEEL_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+      - name: System
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSArchitecture
+          Get-CimInstance Win32_Processor | Format-List Name, Architecture
+          python -c "import platform, sys; print(sys.version); print(platform.machine(), platform.platform())"
+          whoami /groups | Select-String -Pattern "Administrators|Mandatory"
+      - name: Test
+        shell: bash
+        run: |
+          mv chdb chdb.src
+          python -m pip install --upgrade pip
+          python -m pip install dist/*-win_amd64.whl "${{ matrix.pandas }}" adbc-driver-manager==1.8.0 psutil deltalake polars
+          (cd chdb.src/build && python windows_smoke.py)
+          (cd tests && python run_all.py)

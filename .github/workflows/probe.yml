@@ -1,0 +1,19 @@
+name: Probe cross-repo artifact download
+on:
+  push:
+    branches: [winclient-matrix-test]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: chdb-windows-x86_64-wheel
+          repository: chdb-io/chdb-core
+          run-id: 48648219274
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: wheel
+      - run: ls -la wheel

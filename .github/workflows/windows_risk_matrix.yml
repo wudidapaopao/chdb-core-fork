@@ -68,8 +68,8 @@ jobs:
         with:
           name: ${{ inputs.artifact_name || 'chdb-windows-x86_64-wheel' }}
           path: wheel
-          # A push runs main's wheel of 36574952 (run 48648219274).
-          run-id: ${{ inputs.artifact_run_id || '48648219274' }}
+          # A push runs the wheel of chdb-core#381 (run 49244924473).
+          run-id: ${{ inputs.artifact_run_id || '49244924473' }}
           repository: ${{ inputs.artifact_repo || 'chdb-io/chdb-core' }}
           github-token: ${{ github.token }}
       - name: Check

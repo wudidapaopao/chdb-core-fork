@@ -1,0 +1,401 @@
+# Windows risk matrix for the chdb-core win_amd64 wheel: the configurations of ordinary Windows machines
+# that the regular Windows CI (windows-2025, administrator, English locale, NTFS, short paths) does not cover.
+#
+# Layout in the repository:
+#   .github/workflows/windows_risk_matrix.yml      (this file)
+#   tests/windows_risk/win_risk_check.py           (the checks; stdlib + chdb only)
+#   tests/windows_risk/run_as_user.ps1             (runs the checks as a new non-admin local user)
+#   tests/windows_risk/make_volume.ps1             (exFAT / FAT32 / ReFS / SMB / SUBST drive)
+#   tests/windows_risk/enable_defender.ps1         (Defender real-time protection on, exclusions off)
+#
+# The wheel under test: the workflow_dispatch input `wheel_url` (a direct download URL, e.g. a release
+# asset), or `artifact_run_id` (+ `artifact_repo`, `artifact_name`) for an artifact of another run, or a
+# file path already in the WHEEL environment variable of the job. No secrets are used.
+#
+# Every check prints PASS/FAIL/WARN/INFO lines; a job fails when a check FAILs, except the jobs marked
+# experimental (Windows on Arm emulation, non-NTFS volumes), whose results are informational.
+name: Windows risk matrix
+
+on:
+  push:
+    branches: [winclient-matrix-test]
+    paths: ['.github/workflows/windows_risk_matrix.yml', 'tests/windows_risk/**']
+  workflow_dispatch:
+    inputs:
+      wheel_url:
+        description: Direct URL of the chdb_core-*-win_amd64.whl to test
+        required: false
+        default: ''
+      artifact_run_id:
+        description: Or the id of a workflow run whose artifact holds the wheel
+        required: false
+        default: ''
+      artifact_repo:
+        description: Repository of that run
+        required: false
+        default: chdb-io/chdb-core
+      artifact_name:
+        description: Name of the artifact holding the wheel
+        required: false
+        default: chdb-windows-x86_64-wheel
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONIOENCODING: utf-8
+  RISK_DIR: tests/windows_risk
+
+jobs:
+  fetch-wheel:
+    name: Fetch the wheel under test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download from a URL
+        if: inputs.wheel_url != ''
+        env:
+          WHEEL_URL: ${{ inputs.wheel_url }}
+        run: |
+          mkdir -p wheel
+          name="$(basename "${WHEEL_URL%%\?*}")"
+          name="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$name")"
+          case "$name" in *.whl) ;; *) echo "The URL does not name a .whl file: $name"; exit 1 ;; esac
+          curl -fsSL --retry 3 -o "wheel/$name" "$WHEEL_URL"
+      - name: Download from another run
+        if: inputs.wheel_url == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'chdb-windows-x86_64-wheel' }}
+          path: wheel
+          # A push runs main's wheel of 36574952 (run 48648219274).
+          run-id: ${{ inputs.artifact_run_id || '48648219274' }}
+          repository: ${{ inputs.artifact_repo || 'chdb-io/chdb-core' }}
+          github-token: ${{ github.token }}
+      - name: Check
+        run: |
+          ls -la wheel
+          n=$(ls wheel/*win_amd64.whl | wc -l)
+          if [ "$n" != 1 ]; then echo "Expected exactly one win_amd64 wheel, found $n"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-under-test
+          path: wheel/*.whl
+          retention-days: 7
+
+  os:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }} (${{ matrix.arch }})
+    needs: fetch-wheel
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, python: '3.9', arch: x64, experimental: false }
+          - { os: windows-2022, python: '3.12', arch: x64, experimental: false }
+          - { os: windows-2025, python: '3.12', arch: x64, experimental: false }
+          - { os: windows-2025, python: '3.14', arch: x64, experimental: false }
+          # x64 Python under the Prism emulator of Windows 11 on Arm. Needs AVX2 emulation.
+          - { os: windows-11-arm, python: '3.12', arch: x64, experimental: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        shell: pwsh
+        run: |
+          if (-not ($env:WHEEL -and (Test-Path $env:WHEEL))) {
+            $w = Get-ChildItem "$env:RUNNER_TEMP\wheel\*.whl" | Select-Object -First 1
+            "WHEEL=$($w.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
+      - name: Describe the machine
+        shell: pwsh
+        run: |
+          Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber, WindowsVersion, OsArchitecture, CsNumberOfLogicalProcessors, CsTotalPhysicalMemory | Format-List
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue | Select-Object LongPathsEnabled
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -Name ACP, OEMCP | Select-Object ACP, OEMCP
+          whoami /groups | Select-String -Pattern 'Administrators|Mandatory Label'
+          fsutil behavior query disable8dot3 C:
+          try { Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled | Format-List } catch { "Defender: $_" }
+          "TEMP=$env:TEMP"
+      - name: Install the wheel
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check "$env:WHEEL"
+      - name: Run the checks
+        shell: pwsh
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results.json
+        run: python "$env:RISK_DIR/win_risk_check.py" all
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-os-${{ matrix.os }}-py${{ matrix.python }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/risk-results.json
+          if-no-files-found: ignore
+
+  non-admin:
+    name: Non-admin user (${{ matrix.os }})
+    needs: fetch-wheel
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        shell: pwsh
+        run: |
+          if (-not ($env:WHEEL -and (Test-Path $env:WHEEL))) {
+            $w = Get-ChildItem "$env:RUNNER_TEMP\wheel\*.whl" | Select-Object -First 1
+            "WHEEL=$($w.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: '3.12'
+      - name: Run the checks as a new non-admin local user
+        shell: pwsh
+        run: |
+          & "$env:RISK_DIR/run_as_user.ps1" -Python '${{ steps.py.outputs.python-path }}' -Wheel $env:WHEEL -Script "$env:GITHUB_WORKSPACE\$env:RISK_DIR\win_risk_check.py"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-non-admin-${{ matrix.os }}
+          path: C:\Users\Public\chdbrisk\out
+          if-no-files-found: ignore
+
+  long-paths:
+    name: LongPathsEnabled=0, deep directories
+    needs: fetch-wheel
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        shell: pwsh
+        run: |
+          if (-not ($env:WHEEL -and (Test-Path $env:WHEEL))) {
+            $w = Get-ChildItem "$env:RUNNER_TEMP\wheel\*.whl" | Select-Object -First 1
+            "WHEEL=$($w.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the wheel into a venv with a short path
+        shell: pwsh
+        run: |
+          python -m venv C:\v
+          C:\v\Scripts\python.exe -m pip install --disable-pip-version-check "$env:WHEEL"
+      - name: Turn long paths off (the default of a fresh Windows install)
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0 -Type DWord
+          # The setting is read once per process, so a new process sees it.
+          C:\v\Scripts\python.exe -c "import ctypes; f = ctypes.WinDLL('ntdll').RtlAreLongPathsEnabled; f.restype = ctypes.c_ubyte; print('RtlAreLongPathsEnabled =', bool(f()))"
+      - name: Checks with LongPathsEnabled=0 (paths over MAX_PATH must fail cleanly, not lose data)
+        shell: pwsh
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results-lp0.json
+        run: |
+          # A base of about 150 characters, like a project under a OneDrive-synced Documents folder.
+          $base = 'C:\Users\Public\OneDrive - Contoso Corporation Ltd\Documents\Projects\Quarterly analytics 2026\customer-retention-study\data\chdb'
+          C:\v\Scripts\python.exe "$env:RISK_DIR/win_risk_check.py" all --base $base --deep 230 --skip scanner
+      - name: Checks with LongPathsEnabled=1 and the same deep directories
+        if: always()
+        shell: pwsh
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results-lp1.json
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord
+          C:\v\Scripts\python.exe "$env:RISK_DIR/win_risk_check.py" all --base 'C:\Users\Public\long paths on' --deep 300 --skip scanner,nonascii,spill
+      - name: Import from a venv whose module path is longer than MAX_PATH (informational)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # About 245 characters of directories, so that ...\Lib\site-packages\chdb\_chdb.pyd is longer than 260.
+          $deep = 'C:\lp' + ('\a_directory_name_of_twenty_nine' * 8)
+          python -m venv $deep
+          & "$deep\Scripts\python.exe" -m pip install --disable-pip-version-check --quiet "$env:WHEEL"
+          & "$deep\Scripts\python.exe" -c "import os, chdb; p = chdb._chdb.__file__; print(len(p), p); print(chdb.query('SELECT 1', 'CSV'))"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-long-paths
+          path: ${{ runner.temp }}/risk-results-*.json
+          if-no-files-found: ignore
+
+  defender-nonascii-temp:
+    name: Defender on, non-ASCII TEMP (${{ matrix.os }})
+    needs: fetch-wheel
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        shell: pwsh
+        run: |
+          if (-not ($env:WHEEL -and (Test-Path $env:WHEEL))) {
+            $w = Get-ChildItem "$env:RUNNER_TEMP\wheel\*.whl" | Select-Object -First 1
+            "WHEEL=$($w.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Turn Defender real-time protection on
+        shell: pwsh
+        run: '& "$env:RISK_DIR/enable_defender.ps1"'
+      - name: Install the wheel (scanned on write)
+        shell: pwsh
+        run: |
+          $t0 = Get-Date
+          python -m pip install --disable-pip-version-check "$env:WHEEL"
+          "pip install took $(((Get-Date) - $t0).TotalSeconds) s"
+      - name: Checks with TEMP under a non-ASCII path with spaces
+        shell: pwsh
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results.json
+        run: |
+          $temp = 'C:\Users\Public\张三 测试\AppData\Local\Temp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          $env:TEMP = $temp
+          $env:TMP = $temp
+          "Defender real-time protection: $env:RISK_DEFENDER_RTP"
+          python "$env:RISK_DIR/win_risk_check.py" all
+      - name: Second import (warm)
+        if: always()
+        shell: pwsh
+        run: python -c "import time; t = time.time(); import chdb; print('warm import', round(time.time() - t, 1), 's')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-defender-${{ matrix.os }}
+          path: ${{ runner.temp }}/risk-results.json
+          if-no-files-found: ignore
+
+  filesystems:
+    name: ${{ matrix.kind }} volume
+    needs: fetch-wheel
+    runs-on: windows-2025
+    # exFAT and FAT32 have no hard links, so mutations are expected to fail there: informational.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [exfat, fat32, refs, smb, subst]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        shell: pwsh
+        run: |
+          if (-not ($env:WHEEL -and (Test-Path $env:WHEEL))) {
+            $w = Get-ChildItem "$env:RUNNER_TEMP\wheel\*.whl" | Select-Object -First 1
+            "WHEEL=$($w.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the wheel
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check "$env:WHEEL"
+      - name: Checks on the volume
+        shell: pwsh
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results.json
+        run: |
+          # One step: a mapped network drive belongs to the logon session of the process that maps it.
+          & "$env:RISK_DIR/make_volume.ps1" -Kind '${{ matrix.kind }}' -Letter X
+          python "$env:RISK_DIR/win_risk_check.py" all --base 'X:\chdb risk' --skip scanner,spill --deep 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-fs-${{ matrix.kind }}
+          path: ${{ runner.temp }}/risk-results.json
+          if-no-files-found: ignore
+
+  python-flavors:
+    name: Python from ${{ matrix.flavor }}
+    needs: fetch-wheel
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [uv-python-build-standalone, conda-forge]
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-under-test
+          path: ${{ runner.temp }}/wheel
+      - name: Locate the wheel
+        run: |
+          if [ -z "${WHEEL:-}" ] || [ ! -f "$WHEEL" ]; then
+            w=$(ls "$RUNNER_TEMP"/wheel/*.whl | head -1)
+            echo "WHEEL=$(cygpath -w "$w")" >> "$GITHUB_ENV"
+          fi
+      - uses: astral-sh/setup-uv@v6
+        if: matrix.flavor == 'uv-python-build-standalone'
+      - name: uv-managed Python
+        if: matrix.flavor == 'uv-python-build-standalone'
+        run: |
+          rt="$(cygpath -u "$RUNNER_TEMP")"
+          uv python install 3.12
+          uv venv --managed-python --python 3.12 "$rt/uvv"
+          uv pip install --python "$rt/uvv/Scripts/python.exe" "$WHEEL"
+          echo "RISK_PY=$rt/uvv/Scripts/python.exe" >> "$GITHUB_ENV"
+      - uses: conda-incubator/setup-miniconda@v3
+        if: matrix.flavor == 'conda-forge'
+        with:
+          miniforge-version: latest
+          python-version: '3.12'
+          activate-environment: risk
+      - name: conda Python
+        if: matrix.flavor == 'conda-forge'
+        run: |
+          conda install -y -c conda-forge pandas pyarrow
+          python -m pip install --disable-pip-version-check "$WHEEL"
+          echo "RISK_PY=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Run the checks
+        env:
+          RISK_RESULTS_JSON: ${{ runner.temp }}/risk-results.json
+        run: |
+          "$RISK_PY" -c "import sys; print(sys.version); print(sys.executable)"
+          "$RISK_PY" "$RISK_DIR/win_risk_check.py" all --skip scanner
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risk-flavor-${{ matrix.flavor }}
+          path: ${{ runner.temp }}/risk-results.json
+          if-no-files-found: ignore

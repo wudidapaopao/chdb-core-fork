@@ -8,8 +8,8 @@ permissions:
   contents: read
   actions: read
 env:
-  CORE_SHA: 4de88905584a3a828260b8452e4bb9fa6227edcb
-  WHEEL_RUN: '49244924473'
+  CORE_SHA: 1161669c3da6b90a5106fd40e520c7b467969365
+  WHEEL_RUN: '50502535547'
   PYTHONUTF8: '1'
   # polars' CPU check does not know x64 emulation on Windows on Arm ('unknown feature flag: sse3').
   POLARS_SKIP_CPU_CHECK: '1'

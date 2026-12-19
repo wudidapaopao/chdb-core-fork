@@ -1,0 +1,51 @@
+name: Fresh install of the Windows wheel
+on:
+  push:
+    branches: [winclient-matrix-test]
+    paths: ['.github/workflows/install.yml', 'tests/windows_risk/install_smoke.py']
+permissions:
+  contents: read
+  actions: read
+env:
+  WHEEL_RUN: '50502535547'
+  PYTHONUTF8: '1'
+  # polars' CPU check does not know x64 emulation on Windows on Arm.
+  POLARS_SKIP_CPU_CHECK: '1'
+jobs:
+  install:
+    name: ${{ matrix.os }} Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+        python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+          allow-prereleases: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: chdb-windows-x86_64-wheel
+          repository: chdb-io/chdb-core
+          run-id: ${{ env.WHEEL_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+      - name: Fresh venv, the wheel with its dependencies from PyPI, then chdb from PyPI
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP\v"
+          $py = "$env:RUNNER_TEMP\v\Scripts\python.exe"
+          & $py -m pip install --quiet --upgrade pip
+          $whl = (Get-ChildItem dist\*.whl).FullName
+          & $py -m pip install $whl
+          if ($LASTEXITCODE) { throw "pip install of the chdb-core wheel failed" }
+          & $py -m pip install chdb
+          if ($LASTEXITCODE) { throw "pip install chdb failed" }
+          & $py -m pip list
+          & $py tests/windows_risk/install_smoke.py
+          if ($LASTEXITCODE) { throw "smoke test failed" }

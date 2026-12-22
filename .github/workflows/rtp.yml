@@ -1,0 +1,55 @@
+name: Real-time protection probe (lab)
+# The runners have Defender's real-time protection off, a user's machine has it on. Do the renames of an INSERT work then?
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/rtp.yml', 'rtp/**']
+permissions:
+  contents: read
+jobs:
+  rtp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with: {arch: "${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}"}
+      - name: Build
+        shell: cmd
+        run: cl /nologo /O1 /MT /D_CRT_SECURE_NO_WARNINGS /Fe:rename_rtp.exe rtp\rename_rtp.c
+      - uses: actions/setup-python@v5
+        if: matrix.os != 'windows-11-arm'
+        with: {python-version: '3.12'}
+      - name: Install the released wheel
+        if: matrix.os != 'windows-11-arm'
+        shell: pwsh
+        run: pip install -q chdb-core==26.12.0
+      - name: Renames
+        shell: pwsh
+        run: |
+          $dirs = @("$env:TEMP\rw"); if (Test-Path D:\) { $dirs += "D:\rw" }
+          function State($what) {
+            $s = Get-MpComputerStatus
+            "== $what : real-time protection $($s.RealTimeProtectionEnabled), mode $($s.AMRunningMode), platform $($s.AMProductVersion), exclusions '$((Get-MpPreference).ExclusionPath -join ' ')'"
+          }
+          function Measure-Renames {
+            foreach ($d in $dirs) { "-- $d"; .\rename_rtp.exe $d 25 }
+            if (Get-Command python -ErrorAction SilentlyContinue) { if (python -c "import importlib.util as u; print(u.find_spec('chdb') is not None)" | Select-String True) {
+              foreach ($d in $dirs) { "-- INSERT with chdb-core 26.12.0, $d-db"; python rtp/insert_loop.py "$d-db" 15 }
+            } }
+          }
+          fltmc filters
+          fltmc instances | Select-String 'bindflt|WdFilter'
+          State "as the runner is"
+          Measure-Renames
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          foreach ($e in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $e }
+          for ($i = 0; $i -lt 30 -and -not (Get-MpComputerStatus).RealTimeProtectionEnabled; $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          State "with real-time protection"
+          Measure-Renames
+          fltmc instances | Select-String 'bindflt|WdFilter'

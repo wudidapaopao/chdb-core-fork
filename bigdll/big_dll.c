@@ -33,8 +33,8 @@ int main(int argc, char **argv)
     for (int round = 0; round < atoi(argv[3]); ++round)
     {
         char tmp[600], final[600], file[700], file2[700];
-        snprintf(tmp, sizeof(tmp), "%s/.tmp-%d", argv[2], round); snprintf(final, sizeof(final), "%s/final-%d", argv[2], round);
-        snprintf(file, sizeof(file), "%s/libchdb.dll", tmp); snprintf(file2, sizeof(file2), "%s/libchdb.dll", final);
+        snprintf(tmp, sizeof(tmp), "%s\\.tmp-%d", argv[2], round); snprintf(final, sizeof(final), "%s\\final-%d", argv[2], round);
+        snprintf(file, sizeof(file), "%s\\libchdb.dll", tmp); snprintf(file2, sizeof(file2), "%s\\libchdb.dll", final);
         CreateDirectoryA(tmp, NULL);
         LARGE_INTEGER t; QueryPerformanceCounter(&t);
         HANDLE out = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);

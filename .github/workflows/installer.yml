@@ -1,0 +1,76 @@
+name: install_libchdb.ps1 (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/installer.yml', 'install_libchdb.ps1', 'install_libchdb.sh']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Serve a release
+        shell: bash
+        run: |
+          id=$(gh api "repos/chdb-io/chdb-core/actions/artifacts?name=chdb-windows-x86_64-libchdb&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "windows-libchdb")][0].id')
+          mkdir -p site/latest/download site/download/v9.9.9 && cd site/latest/download
+          gh api "repos/chdb-io/chdb-core/actions/artifacts/$id/zip" > artifact.zip
+          7z x -y artifact.zip && rm artifact.zip
+          sha256sum windows-x86_64-libchdb.tar.gz | sed 's/ \*/  /' > SHA256SUMS; cat SHA256SUMS
+          echo "0000000000000000000000000000000000000000000000000000000000000000  windows-x86_64-libchdb.tar.gz" > ../../download/v9.9.9/SHA256SUMS
+          cp windows-x86_64-libchdb.tar.gz ../../download/v9.9.9/
+          cd "$GITHUB_WORKSPACE"
+          sed "s#https://github.com/chdb-io/chdb-core/releases#http://localhost:8123#" install_libchdb.ps1 > local.ps1
+      - name: Install with Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        run: |
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','-d','site' -PassThru -NoNewWindow
+          Start-Sleep 3
+          foreach ($shell in 'powershell', 'pwsh') {
+            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\chdb" -ErrorAction SilentlyContinue
+            & $shell -NoProfile -Command "Get-Content -Raw local.ps1 | iex; where.exe libchdb.dll"
+            if ($LASTEXITCODE) { throw "$shell failed with $LASTEXITCODE" }
+            Get-ChildItem "$env:LOCALAPPDATA\Programs\chdb" | Format-Table Name, Length
+            if (-not (Test-Path "$env:LOCALAPPDATA\Programs\chdb\libchdb.dll")) { throw 'no DLL' }
+          }
+          # Again over the installed files, as an update does.
+          powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex"
+          if ($LASTEXITCODE) { throw 'the second installation failed' }
+          "User PATH: $([Environment]::GetEnvironmentVariable('Path', 'User'))"
+          # A wrong checksum has to stop the installation.
+          $env:INSTALL_VERSION = 'v9.9.9'; $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\bad"
+          $out = & powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex" 2>&1 | Out-String
+          $out
+          if ($out -notmatch 'checksum' -or (Test-Path "$env:RUNNER_TEMP\bad\libchdb.dll")) { throw 'a wrong checksum was accepted' }
+          # A release without the Windows library.
+          $env:INSTALL_VERSION = 'v1.2.3'
+          $out = & powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex" 2>&1 | Out-String
+          $out
+          if ($out -notmatch 'Older releases have no libchdb') { throw 'no word about older releases' }
+          Stop-Process $server.Id
+          exit 0
+      - name: Use the installed library from a new process
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\chdb"
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          'int puts(const char *); const char *chdb_version(void); int main(void) { puts(chdb_version()); return 0; }' | Out-File -Encoding ascii v.c
+          gcc v.c -o v.exe -L"$dir" -lchdb
+          if ($LASTEXITCODE) { throw 'gcc failed' }
+          .\v.exe
+          if ($LASTEXITCODE) { throw "v.exe failed with $LASTEXITCODE" }
+      - name: The message of the shell script
+        shell: bash
+        run: |
+          if out=$(INSTALL_VERSION=v1 bash install_libchdb.sh); then echo "should have failed"; exit 1; fi
+          echo "$out"; grep -q "install_libchdb.ps1 | iex" <<< "$out"

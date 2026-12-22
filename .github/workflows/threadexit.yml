@@ -1,0 +1,23 @@
+name: Thread exit probe (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/threadexit.yml', 'threadexit/**']
+permissions:
+  contents: read
+jobs:
+  locks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          g++ -std=c++17 -O1 -static -o mingw.exe threadexit/thread_exit.cpp && ./mingw.exe
+      - uses: ilammy/msvc-dev-cmd@v1
+      - shell: cmd
+        run: cl /nologo /std:c++17 /EHsc /MT /Fe:msvc.exe threadexit\thread_exit.cpp && msvc.exe

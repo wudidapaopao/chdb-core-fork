@@ -11,3 +11,11 @@ Dir.mktmpdir('chdb mit Leerzeichen é') do |dir|
   p db.execute('SELECT sum(a) AS s FROM t')
   db.close
 end
+
+# A URI with parameters, which needed CGI.parse.
+Dir.mktmpdir do |dir|
+  db = ChDB::Database.new("file:#{dir}/uri.db?results_as_hash=true")
+  p db.execute('SELECT 1 AS n')
+  db.close
+end
+puts "#{RUBY_DESCRIPTION}: URI ok"

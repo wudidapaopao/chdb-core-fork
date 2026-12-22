@@ -16,7 +16,7 @@ static double seconds(LARGE_INTEGER since)
     do { \
         LARGE_INTEGER t; QueryPerformanceCounter(&t); \
         DWORD first = 0, last = 0; int tries = 0; BOOL ok; \
-        while (!(ok = (expression)) && seconds(t) < 60) { last = GetLastError(); if (!tries++) first = last; Sleep(5); } \
+        while (!(ok = (expression)) && seconds(t) < 40) { last = GetLastError(); if (!tries++) first = last; Sleep(5); } \
         printf("    %-26s %s after %7.3f s, %d refused (first %lu, last %lu)\n", what, ok ? "ok" : "NEVER", seconds(t), tries, first, last); \
         fflush(stdout); \
     } while (0)
@@ -27,7 +27,7 @@ int main(int argc, char **argv)
     HANDLE in = CreateFileA(argv[1], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     LARGE_INTEGER size; GetFileSizeEx(in, &size);
     char *data = malloc((size_t)size.QuadPart);
-    for (LONGLONG at = 0; at < size.QuadPart;) { DWORD n; ReadFile(in, data + at, 16 << 20, &n, NULL); at += n; }
+    for (LONGLONG at = 0; at < size.QuadPart;) { DWORD n, want = (DWORD)min((LONGLONG)(16 << 20), size.QuadPart - at); if (!ReadFile(in, data + at, want, &n, NULL) || !n) { printf("read %lu\n", GetLastError()); return 1; } at += n; }
     CloseHandle(in);
     CreateDirectoryA(argv[2], NULL);
     for (int round = 0; round < atoi(argv[3]); ++round)

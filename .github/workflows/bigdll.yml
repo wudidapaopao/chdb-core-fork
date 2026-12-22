@@ -35,4 +35,4 @@ jobs:
           for ($i = 0; $i -lt 30 -and -not (Get-MpComputerStatus).RealTimeProtectionEnabled; $i++) { Start-Sleep 1 }
           Start-Sleep 3
           State "with real-time protection"
-          foreach ($d in "$env:TEMP\big", "D:\big") { if (Test-Path (Split-Path $d)) { "-- $d"; .\big_dll.exe dll\libchdb.dll $d 3 } }
+          foreach ($d in "$env:TEMP\big", "D:\big") { if (Test-Path (Split-Path $d)) { "-- $d"; .\big_dll.exe dll\libchdb.dll $d 2 } }

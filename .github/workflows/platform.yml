@@ -1,0 +1,50 @@
+name: Defender platform update probe (lab)
+# An update of Defender's platform reloads its filter driver. For some seconds after that, renames of directories whose
+# path ends with a slash fail. Install the update while chDB inserts, once without and once with the fix.
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/platform.yml', 'platform/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  update:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download libchdb.dll without and with the fix
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          list() { gh api "repos/chdb-io/chdb-core/actions/artifacts?name=chdb-windows-x86_64-libchdb&per_page=100" --jq "$1"; }
+          get() { mkdir $2 && gh api "repos/chdb-io/chdb-core/actions/artifacts/$1/zip" > a.zip && 7z x -y a.zip > /dev/null && tar -xzf windows-x86_64-libchdb.tar.gz -C $2 && rm a.zip *.tar.gz && ls -l $2/libchdb.dll; }
+          list '.artifacts[] | "\(.id) \(.created_at) \(.workflow_run.head_branch) \(.workflow_run.head_sha) \(.expired)"'
+          get $(list '[.artifacts[] | select(.workflow_run.id == 51132118035)][0].id') old
+          get $(list '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "windows-libchdb")][0].id') new
+          cmp old/libchdb.dll new/libchdb.dll && echo "THE SAME DLL TWICE"
+          for d in old new; do gcc -O1 -I $d -o $d/insert_loop.exe platform/insert_loop.c -L $d -lchdb; done
+          gcc -municode -O1 -o rename_rtp.exe rtp/rename_rtp.c
+          curl -sL -o UpdatePlatform.exe "https://go.microsoft.com/fwlink/?LinkID=870379&arch=x64" && ls -l UpdatePlatform.exe
+      - name: Update the platform while chDB inserts
+        shell: pwsh
+        run: |
+          (Get-AuthenticodeSignature UpdatePlatform.exe | Select-Object Status, @{n='Signer';e={$_.SignerCertificate.Subject}} | Format-List | Out-String).Trim()
+          "platform before: $((Get-MpComputerStatus).AMProductVersion)"
+          $s = 100
+          $runs = @(
+            (Start-Process -PassThru -NoNewWindow .\old\insert_loop.exe -ArgumentList 'without-the-fix', "$env:TEMP\db-old", $s -RedirectStandardOutput old.txt -RedirectStandardError old.err),
+            (Start-Process -PassThru -NoNewWindow .\new\insert_loop.exe -ArgumentList 'with-the-fix', "$env:TEMP\db-new", $s -RedirectStandardOutput new.txt -RedirectStandardError new.err),
+            (Start-Process -PassThru -NoNewWindow .\rename_rtp.exe -ArgumentList "$env:TEMP\rw", $s -RedirectStandardOutput rename.txt)
+          )
+          Start-Sleep 15
+          "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) update starts"
+          $u = Start-Process -PassThru -Wait .\UpdatePlatform.exe
+          "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) update ended with $($u.ExitCode)"
+          "platform after: $((Get-MpComputerStatus).AMProductVersion)"
+          $runs | Wait-Process
+          Get-Content old.txt, new.txt, rename.txt
+          "== stderr"; Get-Content old.err, new.err | Select-Object -First 20
+          Get-WinEvent -FilterHashtable @{LogName = 'System'; ProviderName = 'Microsoft-Windows-FilterManager'} -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { "$($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss.fff')) $($_.Message)" }

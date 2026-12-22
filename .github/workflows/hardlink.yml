@@ -1,0 +1,23 @@
+name: Rename one hard link over another (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/hardlink.yml', 'hardlink/**']
+permissions:
+  contents: read
+jobs:
+  hardlink:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          rustc --version
+          rustc -O -o hardlink.exe hardlink/hardlink.rs
+          ./hardlink.exe 'D:\hl'
+          ./hardlink.exe 'C:\hl'

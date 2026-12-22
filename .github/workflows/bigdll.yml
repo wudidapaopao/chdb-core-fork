@@ -1,0 +1,38 @@
+name: Rename a new DLL with real-time protection (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/bigdll.yml', 'bigdll/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  rename:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/chdb-io/chdb-core/actions/artifacts?name=chdb-windows-x86_64-libchdb&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "windows-libchdb")][0].id')
+          gh api "repos/chdb-io/chdb-core/actions/artifacts/$id/zip" > a.zip && 7z x -y a.zip > /dev/null
+          mkdir dll && tar -xzf windows-x86_64-libchdb.tar.gz -C dll
+          gcc -O1 -o big_dll.exe bigdll/big_dll.c
+      - shell: pwsh
+        run: |
+          function State($what) { $s = Get-MpComputerStatus; "== $what : real-time protection $($s.RealTimeProtectionEnabled), exclusions '$((Get-MpPreference).ExclusionPath -join ' ')'" }
+          State "as the runner is"
+          .\big_dll.exe dll\libchdb.dll "$env:TEMP\big" 1
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          foreach ($e in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $e }
+          for ($i = 0; $i -lt 30 -and -not (Get-MpComputerStatus).RealTimeProtectionEnabled; $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          State "with real-time protection"
+          foreach ($d in "$env:TEMP\big", "D:\big") { if (Test-Path (Split-Path $d)) { "-- $d"; .\big_dll.exe dll\libchdb.dll $d 3 } }

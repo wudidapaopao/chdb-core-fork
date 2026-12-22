@@ -12,7 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
+        os: [windows-2025]
+        part: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -26,29 +27,12 @@ jobs:
           fltmc filters
           fltmc instances
           [System.Environment]::OSVersion.Version
-      - name: What a rename returns while a file is held open
-        shell: bash
-        run: |
-          gcc -O2 -municode -o rename_stress.exe rename/rename_stress.c
-          ./rename_stress.exe "$TEMP\\held" 1 -1
-      - name: Rename in a loop
-        shell: bash
-        run: |
-          echo "TEMP=$TEMP"
-          for v in 0 1 2 3 4 5 6 7; do ./rename_stress.exe "$TEMP\\rn$v" 3000 $v; done
-      - name: Rename in a loop, four processes at a time
-        shell: bash
-        run: |
-          for v in 0 1 4 6; do
-            for p in a b c d; do ./rename_stress.exe "$TEMP\\rp$v$p" 2000 $v & done
-            wait
-          done
       - name: INSERT in a loop
         shell: bash
         run: |
           gh api "repos/chdb-io/chdb-core/actions/runs/51132118035/artifacts" --jq '.artifacts[] | select(.name=="chdb-windows-x86_64-libchdb") | .archive_download_url' | head -1 > url.txt
           cat url.txt
-          gh api "$(cat url.txt)" > artifact.zip && unzip -oq artifact.zip && ls -l *.tar.gz
+          gh api "$(cat url.txt)" > artifact.zip && "/c/Program Files/7-Zip/7z.exe" x -y artifact.zip && ls -l *.tar.gz
           mkdir -p pkg && tar -xzf windows-x86_64-libchdb.tar.gz -C pkg && ls -l pkg
-          for p in 1 2 3 4; do python rename/insert_loop.py pkg/libchdb.dll "$TEMP\\ins$p" 420 & done
+          for p in 1 2 3 4 5 6; do python rename/insert_loop.py pkg/libchdb.dll "$TEMP\\ins$p" 600 & done
           wait

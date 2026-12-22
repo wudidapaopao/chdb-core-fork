@@ -58,7 +58,39 @@ jobs:
             "'$(RawPath)' ($((Get-Item 'HKCU:\Environment').GetValueKind('Path')))"
             if ((RawPath) -ne $expected) { throw "expected $expected" }
           }
-          if ([Environment]::GetEnvironmentVariable('CHDB_INSTALL_NOTIFY', 'User')) { throw 'the notification variable is left' }
+          "PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), ANSI code page $([Text.Encoding]::GetEncoding(0).CodePage), ACP $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').ACP)"
+          foreach ($shell in 'powershell', 'pwsh') {
+            Set-ItemProperty 'HKCU:\Environment' Path '' -Type ExpandString
+            & $shell -NoProfile -Command "Get-Content -Raw local.ps1 | iex"
+            if ($LASTEXITCODE) { throw 'installation failed' }
+            if ((Get-Item 'HKCU:\Environment').GetValueNames() -contains 'CHDB_INSTALL_NOTIFY') { throw "$shell left the notification variable" }
+          }
+          # The profile folder of a user whose name the ANSI code page does not have.
+          $saved = $env:LOCALAPPDATA, $env:TEMP, $env:TMP
+          foreach ($shell in 'powershell', 'pwsh') {
+            foreach ($user in "$([char]0x5C0F)$([char]0x660E)", "$([char]0x0141)ukasz", "Nguy$([char]0x1EC5)n", "Jos$([char]0x00E9)") {
+              Set-ItemProperty 'HKCU:\Environment' Path '' -Type ExpandString
+              $env:LOCALAPPDATA = "$env:RUNNER_TEMP\$shell-$user\AppData\Local"
+              $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
+              New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+              & $shell -NoProfile -Command "Get-Content -Raw local.ps1 | iex"
+              if ($LASTEXITCODE) { throw "installation for $user failed" }
+              $dir = "$env:LOCALAPPDATA\Programs\chdb"
+              if ((RawPath) -ne $dir) { throw "PATH is '$(RawPath)'" }
+              if ((Get-ChildItem $dir).Count -ne 5 -or (Get-ChildItem $env:TEMP)) { throw 'wrong files' }
+              "$shell $user ok, DLL of $((Get-Item "$dir\libchdb.dll").Length) bytes"
+            }
+          }
+          # While a program uses the DLL, the installer says so and changes nothing.
+          Set-Content "$dir\chdb.h" old
+          $open = [IO.File]::Open("$dir\libchdb.dll", 'Open', 'Read', 'Read')
+          foreach ($shell in 'powershell', 'pwsh') {
+            $out = & $shell -NoProfile -Command "Get-Content -Raw local.ps1 | iex" 2>&1 | Out-String
+            $out
+            if ($LASTEXITCODE -eq 0 -or $out -notmatch 'used by another process' -or (Get-Content "$dir\chdb.h") -ne 'old') { throw 'the DLL in use was not noticed' }
+          }
+          $open.Dispose()
+          $env:LOCALAPPDATA, $env:TEMP, $env:TMP = $saved
           # A relative directory goes into the PATH as a full path; [ and ] in the temporary and the target directory.
           foreach ($shell in 'powershell', 'pwsh') {
             Set-ItemProperty 'HKCU:\Environment' Path '' -Type ExpandString

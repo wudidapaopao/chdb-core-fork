@@ -60,11 +60,11 @@ int main(int argc, char **argv)
         if (n % 50 == 0)
         {
             query(*c, "OPTIMIZE TABLE t FINAL", 0);
-            query(*c, "CREATE TABLE u (a UInt64) ENGINE = MergeTree ORDER BY a", 0);
-            query(*c, "INSERT INTO u SELECT number FROM numbers(10)", 0);
+            query(*c, "CREATE TABLE u (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a", 0);
+            query(*c, "INSERT INTO u SELECT number, number FROM numbers(10)", 0);
             query(*c, "ALTER TABLE u DETACH PARTITION tuple()", 0);
             query(*c, "ALTER TABLE u ATTACH PARTITION tuple()", 0);
-            query(*c, "ALTER TABLE u UPDATE a = a + 1 WHERE 1 SETTINGS mutations_sync = 1", 0);
+            query(*c, "ALTER TABLE u UPDATE b = b + 1 WHERE 1 SETTINGS mutations_sync = 1", 0);
             query(*c, "RENAME TABLE u TO v", 0);
             query(*c, "DROP TABLE IF EXISTS u SYNC", 0);
             query(*c, "DROP TABLE IF EXISTS v SYNC", 0);

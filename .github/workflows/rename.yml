@@ -1,38 +1,89 @@
 name: Directory rename probe (lab)
-# Temporary: why does INSERT sometimes fail with "in rename: The parameter is incorrect" on Windows?
+# Temporary: for about eight seconds, minutes after the start of a runner, every INSERT fails on Windows with
+# "in rename: The parameter is incorrect". What happens then, and which rename survives it?
 on:
   push:
     branches: [windows-libchdb-lab]
     paths: ['.github/workflows/rename.yml', 'rename/**']
 permissions:
   contents: read
-  actions: read
 jobs:
-  probe:
+  window:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
-        part: [1, 2, 3]
+        include:
+          - {os: windows-2025, drive: C}
+          - {os: windows-2025, drive: D}
+          - {os: windows-2022, drive: C}
+    name: window (${{ matrix.os }}, ${{ matrix.drive }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Which filters and scanners are active
+      - name: Build
+        shell: bash
+        run: gcc -municode -O1 -o rename_window.exe rename/rename_window.c && ls -l rename_window.exe
+      - name: State before
         shell: pwsh
         run: |
-          Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, BehaviorMonitorEnabled, AMRunningMode | Format-List
+          "boot: $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')) now: $([DateTime]::UtcNow.ToString('o'))"
           fltmc filters
           fltmc instances
-          [System.Environment]::OSVersion.Version
-      - name: INSERT in a loop
-        shell: bash
+          Get-Volume | Format-Table -AutoSize
+          Get-Process | Select-Object -Property Id, ProcessName | Sort-Object Id | Format-Table -AutoSize | Out-File before.txt
+      - name: Rename in a loop
+        shell: pwsh
         run: |
-          gh api "repos/chdb-io/chdb-core/actions/runs/51132118035/artifacts" --jq '.artifacts[] | select(.name=="chdb-windows-x86_64-libchdb") | .archive_download_url' | head -1 > url.txt
-          cat url.txt
-          gh api "$(cat url.txt)" > artifact.zip && "/c/Program Files/7-Zip/7z.exe" x -y artifact.zip && ls -l *.tar.gz
-          mkdir -p pkg && tar -xzf windows-x86_64-libchdb.tar.gz -C pkg && ls -l pkg
-          for p in 1 2 3 4 5 6; do python rename/insert_loop.py pkg/libchdb.dll "$TEMP\\ins$p" 600 & done
-          wait
+          # Record every process that starts and ends, and the filter instances, once a second.
+          $watch = Start-Job -ScriptBlock {
+            param($dir)
+            $seen = @{}
+            Get-Process | ForEach-Object { $seen["$($_.Id)/$($_.ProcessName)"] = 1 }
+            $filters = (fltmc instances) -join "`n"
+            while (-not (Test-Path "$dir\stop.txt")) {
+              $now = @{}
+              foreach ($p in Get-Process) {
+                $k = "$($p.Id)/$($p.ProcessName)"
+                $now[$k] = 1
+                if (-not $seen.ContainsKey($k)) { "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) + $k" }
+              }
+              foreach ($k in $seen.Keys) { if (-not $now.ContainsKey($k)) { "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) - $k" } }
+              $seen = $now
+              $f = (fltmc instances) -join "`n"
+              if ($f -ne $filters) { "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) filters changed:`n$f"; $filters = $f }
+              Start-Sleep -Milliseconds 500
+            }
+          } -ArgumentList $PWD.Path
+          $root = if ('${{ matrix.drive }}' -eq 'C') { "$env:TEMP\rw" } else { "D:\rw" }
+          .\rename_window.exe $root 840 0
+          "stop" | Out-File stop.txt
+          Wait-Job $watch | Out-Null
+          Receive-Job $watch | Out-File processes.txt
+      - name: What happened on the machine
+        if: always()
+        shell: pwsh
+        run: |
+          "== processes that came and went"
+          Get-Content processes.txt | Select-String -NotMatch 'fltmc|conhost' | Select-Object -First 400
+          "== event logs"
+          $start = (Get-Date).AddMinutes(-16)
+          Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.RecordCount -gt 0 -and $_.LogName -ne 'Security' } | ForEach-Object {
+            Get-WinEvent -FilterHashtable @{LogName = $_.LogName; StartTime = $start} -ErrorAction SilentlyContinue
+          } | Sort-Object TimeCreated | ForEach-Object {
+            $m = "$($_.Message)" -replace '\s+', ' '
+            "$($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss.fff')) [$($_.LogName)] $($_.ProviderName) $($_.Id) $($m.Substring(0, [Math]::Min(200, $m.Length)))"
+          } | Out-File events.txt
+          "$((Get-Content events.txt).Count) events"
+          "== scheduled tasks that ran"
+          Get-ScheduledTask | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue | Where-Object { $_.LastRunTime -gt $start } | Sort-Object LastRunTime | ForEach-Object { "$($_.LastRunTime.ToUniversalTime().ToString('HH:mm:ss')) $($_.TaskPath)$($_.TaskName) -> $($_.LastTaskResult)" }
+          "== filters"
+          fltmc instances
+          fltmc volumes
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-${{ matrix.os }}-${{ matrix.drive }}
+          path: |
+            events.txt
+            processes.txt

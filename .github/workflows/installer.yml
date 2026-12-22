@@ -46,7 +46,19 @@ jobs:
           # Again over the installed files, as an update does.
           powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex"
           if ($LASTEXITCODE) { throw 'the second installation failed' }
-          "User PATH: $([Environment]::GetEnvironmentVariable('Path', 'User'))"
+          function RawPath { (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          "User PATH: $(RawPath)"
+          if (((RawPath) -split ';' | Where-Object { $_ -like '*Programs\chdb' }).Count -ne 1) { throw 'not exactly once in the PATH' }
+          # Variables in the PATH stay, and an empty PATH works.
+          foreach ($before in '%USERPROFILE%\tools;C:\x;', '') {
+            Set-ItemProperty 'HKCU:\Environment' Path $before -Type ExpandString
+            powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex"
+            if ($LASTEXITCODE) { throw 'installation failed' }
+            $expected = $before + "$env:LOCALAPPDATA\Programs\chdb"
+            "'$(RawPath)' ($((Get-Item 'HKCU:\Environment').GetValueKind('Path')))"
+            if ((RawPath) -ne $expected) { throw "expected $expected" }
+          }
+          if ([Environment]::GetEnvironmentVariable('CHDB_INSTALL_NOTIFY', 'User')) { throw 'the notification variable is left' }
           # A wrong checksum has to stop the installation.
           $env:INSTALL_VERSION = 'v9.9.9'; $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\bad"
           $out = & powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex" 2>&1 | Out-String

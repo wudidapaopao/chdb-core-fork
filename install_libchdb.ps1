@@ -52,11 +52,17 @@
         Remove-Item -Recurse -Force $temp
     }
 
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    # Through the registry, because [Environment] would replace the variables in the PATH by their values.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    $userPath = "$($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))"
     if (($userPath -split ';') -notcontains $target) {
-        [Environment]::SetEnvironmentVariable('Path', (@($userPath, $target) | Where-Object { $_ }) -join ';', 'User')
+        $key.SetValue('Path', ("$($userPath.TrimEnd(';'));$target").TrimStart(';'), 'ExpandString')
+        # Setting any variable tells the running programs, such as Explorer, to read the environment again.
+        [Environment]::SetEnvironmentVariable('CHDB_INSTALL_NOTIFY', '1', 'User')
+        [Environment]::SetEnvironmentVariable('CHDB_INSTALL_NOTIFY', $null, 'User')
         Write-Host "Added $target to your PATH; new terminals see it."
     }
+    $key.Dispose()
     if (($env:Path -split ';') -notcontains $target) { $env:Path = "$env:Path;$target" }
 
     Write-Host "Installed libchdb.dll, chdb.lib (MSVC), libchdb.dll.a (MinGW), chdb.h and chdb.hpp in $target"

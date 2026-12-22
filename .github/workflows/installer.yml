@@ -59,6 +59,16 @@ jobs:
             if ((RawPath) -ne $expected) { throw "expected $expected" }
           }
           if ([Environment]::GetEnvironmentVariable('CHDB_INSTALL_NOTIFY', 'User')) { throw 'the notification variable is left' }
+          # A relative directory goes into the PATH as a full path; [ and ] in the temporary and the target directory.
+          foreach ($shell in 'powershell', 'pwsh') {
+            Set-ItemProperty 'HKCU:\Environment' Path '' -Type ExpandString
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\t[1]" | Out-Null
+            & $shell -NoProfile -Command "`$env:TEMP = `$env:TMP = '$env:RUNNER_TEMP\t[1]'; `$env:CHDB_INSTALL_DIR = 'rel[2]-$shell'; Get-Content -Raw local.ps1 | iex; Get-ChildItem -LiteralPath `$env:TEMP"
+            if ($LASTEXITCODE) { throw 'installation failed' }
+            if ((RawPath) -ne "$PWD\rel[2]-$shell" -or -not (Test-Path -LiteralPath "rel[2]-$shell\libchdb.dll")) { throw "PATH is '$(RawPath)'" }
+            "'$(RawPath)'"
+          }
+          Remove-Item Env:CHDB_INSTALL_DIR -ErrorAction SilentlyContinue
           # A wrong checksum has to stop the installation.
           $env:INSTALL_VERSION = 'v9.9.9'; $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\bad"
           $out = & powershell -NoProfile -Command "Get-Content -Raw local.ps1 | iex" 2>&1 | Out-String
@@ -81,6 +91,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'gcc failed' }
           .\v.exe
           if ($LASTEXITCODE) { throw "v.exe failed with $LASTEXITCODE" }
+      - name: Install from Git Bash, whose GNU tar comes first on the PATH
+        shell: bash
+        run: |
+          type tar; tar --version | head -1
+          python -m http.server 8123 -d site & sleep 3
+          CHDB_INSTALL_DIR="$(cygpath -w "$RUNNER_TEMP")\\from-bash" powershell -NoProfile -Command 'Get-Content -Raw local.ps1 | iex; (Get-Command tar.exe).Source'
+          ls -l "$RUNNER_TEMP/from-bash"
+          test -f "$RUNNER_TEMP/from-bash/libchdb.dll"
+          kill %1
       - name: The message of the shell script
         shell: bash
         run: |

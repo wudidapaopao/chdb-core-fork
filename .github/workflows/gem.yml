@@ -1,0 +1,50 @@
+name: gem install chdb-ruby (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/gem.yml', 'gem/**']
+permissions:
+  contents: read
+jobs:
+  gem:
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.1', '3.4']
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: wudidapaopao/chdb-ruby
+          ref: windows-x86_64
+          path: gemsrc
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/chdb-io/chdb-core/actions/artifacts?name=chdb-windows-x86_64-libchdb&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "windows-libchdb")][0].id')
+          gh api "repos/chdb-io/chdb-core/actions/artifacts/$id/zip" > a.zip && 7z x -y a.zip > /dev/null && rm a.zip
+          cd gemsrc && gem build chdb.gemspec
+      # As a user would, from a plain PowerShell: only Ruby and Windows on the PATH, so RubyInstaller finds its DevKit itself.
+      - shell: powershell
+        run: |
+          $ruby = Split-Path (Get-Command ruby).Source
+          $env:PATH = "$ruby;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:LAB_ARCHIVE = "$PWD\windows-x86_64-libchdb.tar.gz"
+          $env:RUBYOPT = "-r$PWD\gem\archive_from_disk.rb".Replace('\', '/')
+          $gem = (Get-ChildItem gemsrc\chdb*.gem)[0].FullName
+          "== $gem"
+          gem install $gem --verbose 2>&1 | Select-Object -Last 60
+          if ($LASTEXITCODE) { Get-ChildItem "$ruby\..\lib\ruby\gems" -Recurse -Filter mkmf.log | Get-Content; exit 1 }
+          $env:RUBYOPT = ""
+          Set-Location $env:TEMP
+          ruby "$env:GITHUB_WORKSPACE\gem\use.rb"
+          "== exit $LASTEXITCODE"
+          if ($LASTEXITCODE) { exit 1 }
+          gem uninstall chdb-ruby -x -a

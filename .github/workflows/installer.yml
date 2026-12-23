@@ -164,6 +164,11 @@ jobs:
             $out = & $shell -NoProfile -Command "Get-Content -Raw install_libchdb.ps1 | iex" 2>&1 | Out-String
             $out
             if ($LASTEXITCODE -eq 0 -or $out -notmatch 'Older releases have no libchdb' -or (Test-Path $env:CHDB_INSTALL_DIR)) { throw 'v26.12.0 was not refused' }
+            # In a session with the strict mode on, which stays on.
+            $env:INSTALL_VERSION = ''
+            $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\$shell-strict"
+            & $shell -NoProfile -Command "Set-StrictMode -Version Latest; Get-Content -Raw install_libchdb.ps1 | iex; try { `$notThere; exit 5 } catch { 'still strict' }"
+            if ($LASTEXITCODE -or (Get-ChildItem $env:CHDB_INSTALL_DIR).Count -ne 5) { throw "$shell failed in the strict mode" }
             # No connection: an error, not a candidate.
             $env:INSTALL_VERSION = ''
             (Get-Content -Raw install_libchdb.ps1).Replace('https://github.com/chdb-io', 'http://localhost:9') | Set-Content offline.ps1

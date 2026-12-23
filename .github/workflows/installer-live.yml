@@ -1,0 +1,23 @@
+name: install_libchdb.ps1 as published (lab)
+on:
+  push:
+    branches: [windows-libchdb-lab]
+    paths: ['.github/workflows/installer-live.yml']
+permissions:
+  contents: read
+jobs:
+  live:
+    strategy:
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - shell: powershell
+        run: |
+          irm https://raw.githubusercontent.com/chdb-io/chdb-io.github.io/main/install_libchdb.ps1 | iex
+          'int puts(const char *); const char *chdb_version(void); int main(void) { puts(chdb_version()); return 0; }' | Out-File -Encoding ascii v.c
+          gcc v.c -o v.exe -L"$env:LOCALAPPDATA\Programs\chdb" -lchdb
+          if ($LASTEXITCODE) { throw 'gcc failed' }
+          .\v.exe
+          if ($LASTEXITCODE) { throw 'v.exe failed' }

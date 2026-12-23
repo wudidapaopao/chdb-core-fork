@@ -137,3 +137,48 @@ jobs:
         run: |
           if out=$(INSTALL_VERSION=v1 bash install_libchdb.sh); then echo "should have failed"; exit 1; fi
           echo "$out"; grep -q "install_libchdb.ps1 | iex" <<< "$out"
+  releases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install from the releases of chdb-core
+        shell: pwsh
+        run: |
+          foreach ($shell in 'powershell', 'pwsh') {
+            foreach ($version in '', 'v26.12.1-rc.1') {
+              $env:INSTALL_VERSION = $version
+              $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\$shell-$version"
+              & $shell -NoProfile -Command "Get-Content -Raw install_libchdb.ps1 | iex"
+              if ($LASTEXITCODE) { throw "$shell '$version' failed" }
+              if ((Get-ChildItem $env:CHDB_INSTALL_DIR).Count -ne 5) { throw 'wrong files' }
+              Select-String -Path "$env:CHDB_INSTALL_DIR\chdb.h" -Pattern 'define CHDB_VERSION "26.12.1-rc.1"' | ForEach-Object Line
+              if (-not (Select-String -Quiet -Path "$env:CHDB_INSTALL_DIR\chdb.h" -Pattern 'define CHDB_VERSION "26.12.1-rc.1"')) { throw 'wrong version' }
+            }
+            $env:INSTALL_VERSION = 'v26.12.0'
+            $env:CHDB_INSTALL_DIR = "$env:RUNNER_TEMP\$shell-old"
+            $out = & $shell -NoProfile -Command "Get-Content -Raw install_libchdb.ps1 | iex" 2>&1 | Out-String
+            $out
+            if ($LASTEXITCODE -eq 0 -or $out -notmatch 'Older releases have no libchdb' -or (Test-Path $env:CHDB_INSTALL_DIR)) { throw 'v26.12.0 was not refused' }
+            # No connection: an error, not a candidate.
+            $env:INSTALL_VERSION = ''
+            (Get-Content -Raw install_libchdb.ps1).Replace('https://github.com/chdb-io', 'http://localhost:9') | Set-Content offline.ps1
+            $out = & $shell -NoProfile -Command "Get-Content -Raw offline.ps1 | iex" 2>&1 | Out-String
+            $out
+            if ($LASTEXITCODE -eq 0 -or $out -match 'The latest release has no libchdb') { throw 'took a candidate without a connection' }
+          }
+          exit 0
+      - name: Use the installed library
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\powershell-"
+          $env:Path = "$dir;$env:Path"
+          'int puts(const char *); const char *chdb_version(void); int main(void) { puts(chdb_version()); return 0; }' | Out-File -Encoding ascii v.c
+          gcc v.c -o v.exe -L"$dir" -lchdb
+          if ($LASTEXITCODE) { throw 'gcc failed' }
+          .\v.exe
+          if ($LASTEXITCODE) { throw "v.exe failed with $LASTEXITCODE" }
